@@ -24,6 +24,7 @@ As music consumption shifts from radio to streaming platforms, play count data f
 **So that** I can discover which songs are most popular and predict potential award winners
 
 **Acceptance Criteria:**
+
 - Dashboard displays top 50 songs for the current year by default
 - Each song shows: title, artist, total play count, platform breakdown
 - List updates to reflect latest available data
@@ -37,6 +38,7 @@ As music consumption shifts from radio to streaming platforms, play count data f
 **So that** I can track my favorite artist's overall performance and popularity
 
 **Acceptance Criteria:**
+
 - Search functionality finds artists by name
 - Artist page shows total play count across all their songs
 - Individual songs by the artist are listed with play counts
@@ -50,6 +52,7 @@ As music consumption shifts from radio to streaming platforms, play count data f
 **So that** I can understand platform-specific preferences and audience demographics
 
 **Acceptance Criteria:**
+
 - Dashboard shows play count breakdown by platform for each song
 - Platform comparison view displays top songs per platform side-by-side
 - Percentage distribution visualized for each song across platforms
@@ -62,6 +65,7 @@ As music consumption shifts from radio to streaming platforms, play count data f
 **So that** I can identify trends, seasonal patterns, and predict future performance
 
 **Acceptance Criteria:**
+
 - Time period selector (monthly, quarterly, yearly, all-time)
 - Historical charts show play count evolution over time
 - Year-over-year comparisons available
@@ -75,6 +79,7 @@ As music consumption shifts from radio to streaming platforms, play count data f
 **So that** I can quickly find songs and artists I'm interested in
 
 **Acceptance Criteria:**
+
 - Search bar finds songs by title, artist, or album
 - Filters available: genre, language (Cantonese/Mandarin/English), year, platform
 - Multiple filters can be applied simultaneously
@@ -99,6 +104,11 @@ As music consumption shifts from radio to streaming platforms, play count data f
 - **REQ-F-010:** Users MUST be able to view historical archives of top songs from previous years and months
 - **REQ-F-011:** Dashboard MUST aggregate play count data from streaming platforms using official platform APIs where available
 - **REQ-F-012:** System MUST define "Hong Kong songs" using clear criteria (e.g., artist nationality, language, record label affiliation, or song origin)
+- **REQ-F-014:** System MUST deduplicate songs across platforms using fuzzy matching algorithms to suggest candidates, with manual curator approval required before merging song records
+- **REQ-F-015:** System MUST import genre and language metadata from platform APIs, flag inconsistencies across platforms, and allow curators to normalize classifications to a standard taxonomy for Hong Kong music
+- **REQ-F-016:** When platform API collection fails, system MUST retry up to 3 times with exponential backoff, maintain last successful data with visible staleness warning, and alert operations team if failure persists beyond 24 hours
+- **REQ-F-017:** System MUST collect data from each platform on a staggered weekly schedule (one platform per weekday) to distribute system load and minimize risk of simultaneous API failures affecting all platforms
+- **REQ-F-018:** System MUST provide a curator interface with queue-based workflow where curators claim curation tasks (deduplication, classification review) from a shared queue to prevent duplicate work and track progress
 - **REQ-F-013:** Dashboard MUST be accessible on desktop and mobile devices with responsive design
 
 ### Non-Functional Requirements
@@ -145,14 +155,20 @@ As music consumption shifts from radio to streaming platforms, play count data f
 
 - **Attributes:**
   - Song ID (unique identifier)
-  - Title
+  - Title (canonical, normalized)
   - Artist(s) (can be multiple)
   - Album
   - Release Date
-  - Genre(s)
-  - Language (Cantonese, Mandarin, English, etc.)
+  - Genre(s) (normalized to standard taxonomy, e.g., Cantopop, Mandopop, Hong Kong Rock, etc.)
+  - Language (normalized: Cantonese, Mandarin, English, Mixed, Instrumental)
+  - Platform-Provided Genres (map of platform → original genre labels)
+  - Platform-Provided Language (map of platform → original language tags)
   - Total Play Count (aggregated)
   - Platform-specific Play Counts (map of platform → count)
+  - Platform Source IDs (map of platform → platform's internal song ID)
+  - Deduplication Status (verified, pending review, flagged for manual check)
+  - Classification Status (auto-imported, curator-reviewed, inconsistency-flagged)
+  - Last Reviewed Date (timestamp of last manual verification)
 
 ### Artist
 
@@ -171,6 +187,9 @@ As music consumption shifts from radio to streaming platforms, play count data f
   - Play Count
   - Last Updated Timestamp
   - Data Source Status (active, stale, error)
+  - Retry Count (number of failed collection attempts)
+  - Last Error Message (diagnostic information for troubleshooting)
+  - Next Retry Scheduled (timestamp for next collection attempt)
 
 ### Time Period Snapshot
 
@@ -182,10 +201,27 @@ As music consumption shifts from radio to streaming platforms, play count data f
   - Artist Rankings (ordered list of Artist IDs with aggregated counts)
   - Snapshot Date
 
+### Curation Task
+
+- **Attributes:**
+  - Task ID (unique identifier)
+  - Task Type (deduplication, genre-review, language-review, new-song-verification)
+  - Task Priority (high, medium, low based on song popularity or data age)
+  - Related Song IDs (songs requiring review)
+  - Task Status (pending, claimed, in-progress, completed, rejected)
+  - Assigned Curator ID (curator who claimed the task)
+  - Created Timestamp
+  - Claimed Timestamp
+  - Completed Timestamp
+  - Task Notes (curator observations or decisions)
+  - Auto-Generated Suggestions (fuzzy match results, classification conflicts)
+
 ### Relationships
 
 - One Artist has many Songs (many-to-many, as songs can have multiple artists)
 - One Song has many Platform Play Counts (one per platform)
+- One Song may have many Curation Tasks (for different review types)
+- One Curator can have many active Curation Tasks (claimed but not completed)
 - Time Period Snapshots reference Songs and Artists at specific time points
 
 ## Success Criteria
@@ -193,7 +229,7 @@ As music consumption shifts from radio to streaming platforms, play count data f
 The HK Music Playcount Dashboard will be considered successful when:
 
 1. **Data Completeness**: Dashboard displays play count data from all 5 target streaming platforms (KKBOX, Spotify, MOOV, Apple Music, YouTube Music)
-2. **Data Freshness**: Play count data is updated at least weekly with last-update timestamp visible to users
+2. **Data Freshness**: Each platform's play count data is updated weekly (staggered schedule), with per-platform last-update timestamp visible to users; at least 3 platforms updated within the last 5 days at any given time
 3. **User Engagement**: Users can complete any of the 5 primary scenarios in under 2 minutes
 4. **Performance**: Dashboard initial load completes within 3 seconds on standard broadband connection
 5. **Search Speed**: Search results appear within 1 second of query input
@@ -203,21 +239,33 @@ The HK Music Playcount Dashboard will be considered successful when:
 9. **Transparency**: Data sources and update frequency clearly documented and visible to users
 10. **Accessibility**: Dashboard meets WCAG 2.1 Level AA accessibility standards
 
+## Clarifications
+
+### Session 2025-01-07
+
+- Q: How should the system identify and deduplicate the same song across different platforms? → A: Manual curation with fuzzy matching assistance (system suggests matches, human approves)
+- Q: Who/what assigns genre and language classifications to songs? → A: Pull from platform APIs, curator reviews inconsistencies and normalizes to standard taxonomy
+- Q: When a platform API fails during scheduled data collection, what should the system do? → A: Retry with exponential backoff (3 attempts), keep stale data visible with warning
+- Q: How should weekly data collection be scheduled across the 5 platforms? → A: Staggered collection throughout the week (one platform per day on different days)
+- Q: How should curator access and workflow be managed when multiple curators work on data quality tasks? → A: Queue-based workflow with task assignment (curators claim items from queue, no duplicate work)
+
 ## Assumptions
 
 1. **Data Access**: Play count data will be collected using official streaming platform APIs where available, requiring API access agreements and compliance with platform terms of service
 2. **Platform Coverage**: Initial release will include at least 5 streaming platforms: KKBOX, Spotify, MOOV, Apple Music, and YouTube Music, covering both Hong Kong-specific and global platforms
 3. **Hong Kong Music Scope**: "Hong Kong songs" will be defined primarily by artist origin (Hong Kong-based artists) and secondarily by language (Cantonese) and record label
-4. **Update Frequency**: Weekly data updates will provide sufficient freshness for user needs without overloading data sources or hitting API rate limits
-5. **Public Access**: Dashboard will be publicly accessible without requiring user authentication (read-only)
+4. **Update Frequency**: Data collection will be staggered throughout the week with one platform collected per day (e.g., Monday: KKBOX, Tuesday: Spotify, Wednesday: MOOV, Thursday: Apple Music, Friday: YouTube Music) to distribute system load, reduce cascading failure risk, and respect API rate limits
+5. **Public Access**: Public dashboard will be accessible without authentication (read-only); curator interface requires authentication with role-based access control
 6. **Data Retention**: Historical data will be retained indefinitely to support long-term trend analysis
 7. **Award Alignment**: Play count data will align with FM903 award calendar (annual awards typically cover January-December period)
+8. **Taxonomy Standards**: A standardized genre and language taxonomy will be established for Hong Kong music (e.g., Cantopop, Mandopop, HK Rock) to normalize cross-platform metadata variations
 
 ## User Interface
 
 ### Dashboard Layout
 
 **Header:**
+
 - Application title and logo
 - Time period selector (Current Year, 2024, 2023, Monthly, All-Time)
 - Search bar with auto-complete
@@ -226,11 +274,13 @@ The HK Music Playcount Dashboard will be considered successful when:
 **Main Content Area:**
 
 1. **Top Songs View:**
+
    - Ranking table with columns: Rank, Song Title, Artist, Total Plays, Platform Breakdown (icons/bars)
    - Expandable rows showing detailed platform-specific counts
    - Pagination or infinite scroll for browsing beyond top 50
 
 2. **Filter Sidebar:**
+
    - Genre multi-select
    - Language multi-select
    - Year range slider
@@ -238,12 +288,14 @@ The HK Music Playcount Dashboard will be considered successful when:
    - Apply/Reset buttons
 
 3. **Artist View:**
+
    - Artist profile card (name, photo if available, total plays)
    - Ranking among all artists
    - List of songs by this artist with play counts
    - Play count trend chart
 
 4. **Platform Comparison:**
+
    - Side-by-side top 20 lists for each platform
    - Venn diagram or overlap visualization
    - Platform-specific trends
@@ -254,9 +306,39 @@ The HK Music Playcount Dashboard will be considered successful when:
    - Annotations for notable events or releases
 
 **Footer:**
+
 - Data sources and last updated timestamp
 - About the project and methodology
 - Contact/feedback link
+
+### Curator Interface (Internal Tool)
+
+**Curation Queue Dashboard:**
+
+- Pending tasks list with priority, task type, and creation date
+- "Claim Task" button to assign task to current curator
+- Filter by task type (deduplication, classification review)
+- Sort by priority, age, or related song popularity
+
+**Task Detail View:**
+
+- Auto-generated suggestions (e.g., "Song A from KKBOX matches 87% with Song B from Spotify")
+- Side-by-side comparison of conflicting metadata
+- Decision buttons: Merge, Keep Separate, Flag for Senior Review
+- Notes field for documenting curator reasoning
+- Complete/Submit button to finalize task
+
+**My Tasks View:**
+
+- List of tasks claimed by current curator
+- Time elapsed since claim (to identify stuck tasks)
+- Release/Unclaim button to return task to queue
+
+**Audit Log:**
+
+- History of all curation decisions
+- Curator attribution for accountability
+- Ability to review past decisions and revert if needed
 
 ### Visual Design Principles
 
@@ -272,6 +354,7 @@ The HK Music Playcount Dashboard will be considered successful when:
 ### Rollout Strategy
 
 - **Phase 1: MVP - Single Platform, Current Year**
+
   - Basic dashboard with KKBOX or Spotify data (whichever API is secured first)
   - Current year top 100 songs display
   - Simple search and filtering
@@ -280,6 +363,7 @@ The HK Music Playcount Dashboard will be considered successful when:
   - Limited public beta for feedback
 
 - **Phase 2: Multi-Platform Aggregation**
+
   - Expand to all 5 platforms: KKBOX, Spotify, MOOV, Apple Music, YouTube Music
   - Implement data aggregation and deduplication logic
   - Platform comparison features
@@ -288,6 +372,7 @@ The HK Music Playcount Dashboard will be considered successful when:
   - Public release with marketing
 
 - **Phase 3: Historical Data & Trends**
+
   - Import/collect historical data (12+ months)
   - Time period selection and filtering
   - Trend visualization charts
@@ -310,8 +395,34 @@ In case of critical issues during any phase:
 1. **Data Issues:** Revert to previous data snapshot, display notice about temporary stale data
 2. **Performance Problems:** Enable simplified view mode with reduced data visualization
 3. **Critical Bugs:** Rollback to previous stable deployment, show maintenance message
-4. **Data Collection Failure:** Display cached data with clear notice about data freshness issues
+4. **Data Collection Failure:** System automatically retries with exponential backoff; display cached data with staleness warning showing last successful update time per platform
 5. **Complete Failure:** Serve static landing page explaining the issue and estimated restoration time
+
+### Data Collection Schedule
+
+**Staggered Weekly Collection:**
+
+- **Monday 2:00 AM UTC:** KKBOX data collection
+- **Tuesday 2:00 AM UTC:** Spotify data collection
+- **Wednesday 2:00 AM UTC:** MOOV data collection
+- **Thursday 2:00 AM UTC:** Apple Music data collection
+- **Friday 2:00 AM UTC:** YouTube Music data collection
+
+**Rationale:** Staggering collection across weekdays ensures:
+
+- Users always see some recently updated data (within 1-5 days depending on platform)
+- System load is distributed evenly throughout the week
+- API rate limits are respected with sufficient time between collections
+- Debugging and troubleshooting can focus on one platform at a time
+- Single platform API failures don't cascade to affect all data freshness simultaneously
+
+### API Retry Strategy
+
+- **Initial Retry:** 1 minute after first failure
+- **Second Retry:** 5 minutes after second failure (exponential backoff)
+- **Third Retry:** 15 minutes after third failure
+- **After 3 Failures:** Wait for next scheduled collection cycle (7 days later), maintain stale data with warning
+- **Alert Threshold:** Operations team alerted if any platform fails for > 24 hours
 
 ## Testing Strategy
 
@@ -327,9 +438,11 @@ In case of critical issues during any phase:
 ### Integration Tests
 
 - Data collection pipeline from source to database
+- API retry logic with exponential backoff timing
+- Stale data warning display when platform API fails
 - Search functionality returning correct filtered results
 - Time period selector updating displayed rankings
-- Platform comparison view aggregating data correctly
+- Platform comparison view aggregating data correctly (with and without failed platforms)
 - Responsive layout rendering on different screen sizes
 - Data caching and refresh mechanisms
 
@@ -345,21 +458,30 @@ In case of critical issues during any phase:
 
 ### Data Quality Tests
 
-- Verify no duplicate songs in rankings
-- Validate play count totals match sum of platform counts
+- Verify no duplicate songs in rankings (post-deduplication)
+- Validate play count totals match sum of platform counts across merged records
 - Confirm artist aggregations include all songs by that artist
 - Check for missing or null data in required fields
 - Validate date ranges and time period boundaries
+- Test fuzzy matching algorithm accuracy with known duplicate songs
+- Verify deduplication workflow flags edge cases for manual review (e.g., remixes vs originals, featuring artist variations)
+- Validate genre/language normalization maintains original platform values for reference
+- Test inconsistency detection flags songs with conflicting genre/language across platforms (e.g., one platform: "Pop", another: "Rock")
+- Test curator task queue prevents duplicate claims (two curators can't claim same task)
+- Verify task auto-release if curator doesn't complete within reasonable timeframe (e.g., 24 hours)
+- Validate curator audit log captures all data modification decisions
 
 ## Monitoring & Observability
 
 ### Key Metrics
 
-- **Data Freshness:** Time since last successful data update per platform (threshold: < 7 days)
+- **Data Freshness:** Time since last successful data update per platform (threshold: < 8 days to account for staggered schedule + 1 day buffer)
 - **Dashboard Load Time:** P95 page load time (threshold: < 3 seconds)
 - **Search Response Time:** P95 search query response (threshold: < 1 second)
 - **Data Collection Success Rate:** Percentage of successful data fetches per platform (threshold: > 95%)
 - **User Traffic:** Daily active users and page views
+- **Curation Queue Health:** Number of pending tasks by type and priority, average time-to-completion
+- **Curator Activity:** Active curators per day, tasks completed per curator, task abandonment rate (claimed but not completed)
 - **Error Rate:** Application errors per 1000 requests (threshold: < 5)
 - **Query Performance:** Database query execution time (threshold: < 500ms)
 
@@ -373,12 +495,18 @@ In case of critical issues during any phase:
 
 ### Logging
 
-- Data collection job start/completion with record counts
+- Data collection job start/completion with record counts and scheduled platform
+- Collection schedule adherence (actual vs. scheduled time, delays)
+- Curation task creation, claim, completion with curator identity and task details
+- Curator decisions (merge, separate, classification changes) with before/after values
+- API failures with error details, retry attempts, and backoff timing
+- Successful API recovery after retry attempts
 - Search queries (anonymized) for analytics and optimization
 - User navigation patterns (page views, time period changes)
 - API rate limit hits (if applicable)
 - Data validation warnings and errors
 - Performance bottlenecks in data processing
+- Stale data warning displays shown to users (per platform)
 
 ## Security Considerations
 
@@ -387,6 +515,8 @@ In case of critical issues during any phase:
 - **Input Sanitization:** All search inputs must be sanitized to prevent injection attacks
 - **HTTPS Only:** All traffic must use HTTPS encryption
 - **No PII Collection:** Avoid collecting personally identifiable information unless absolutely necessary; implement cookie consent if tracking analytics
+- **Curator Authentication:** Curator interface MUST require authentication with role-based access control; only authorized curators can claim and complete tasks
+- **Audit Trail:** All curator actions (task claims, decisions, data modifications) MUST be logged with curator identity and timestamp for accountability
 - **Dependency Management:** Regular security audits of third-party libraries and frameworks
 - **Error Messages:** Never expose system details or stack traces in user-facing error messages
 
